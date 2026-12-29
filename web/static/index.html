@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Consortium Viewer</title>
+  <link rel="icon" href="/icon.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <div id="app" class="app-shell">
     <header class="topbar">
       <div class="topbar-brand">
-        <span class="brand-mark" aria-hidden="true"></span>
+        <img class="brand-mark" src="/icon.png" alt="" width="24" height="24">
         <span class="brand-title">Consortium Viewer</span>
       </div>
       <div id="session-summary" class="topbar-meta hidden">
@@ -41,7 +42,6 @@
             <label for="input-host">Consortium host URL</label>
             <input
               id="input-host"
-              name="host"
               type="url"
               value="http://127.0.0.1:7477"
               placeholder="http://127.0.0.1:7477 or https://host.example"
@@ -55,20 +55,20 @@
             <label for="input-key">Private connection key</label>
             <input
               id="input-key"
-              name="key"
               type="password"
               autocomplete="off"
               placeholder="64-character lowercase hex key"
               required
               spellcheck="false"
             >
-            <p class="field-hint">Paste the single-line 64-character lowercase hex key from cstm share --out. Held only in local backend memory and never written to URLs, browser storage, or logs.</p>
+            <p class="field-hint">Paste the single-line key from <code>cstm share --out</code>. The viewer keeps it in memory until you disconnect or quit.</p>
           </div>
 
           <div id="connect-error" class="alert-error hidden" role="alert"></div>
 
           <div class="connect-actions">
             <button id="btn-connect" type="submit" class="btn-primary">Connect and observe</button>
+            <button id="btn-notices" type="button" class="btn-link" aria-haspopup="dialog">Third-party notices</button>
           </div>
         </form>
       </section>
@@ -219,6 +219,15 @@
     </main>
   </div>
 
+  <dialog id="notices" aria-labelledby="notices-heading">
+    <div class="pane-header">
+      <h2 id="notices-heading" class="pane-title">Third-party notices</h2>
+      <button type="button" id="close-notices" class="btn-secondary" autofocus>Close</button>
+    </div>
+    <select id="notice-picker" aria-label="Component" disabled></select>
+    <pre id="notices-content" tabindex="0">Loading…</pre>
+  </dialog>
+  <script src="/transport.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

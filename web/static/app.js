@@ -12,7 +12,7 @@ const INBOX_PAGE_LIMIT = 32;
 const state = {
   connected: false,
   connecting: false,
-  generation: '', // Per-connection precondition. The cookie stays HttpOnly.
+  generation: '', // Bound to one connection, independent of the transport.
   host: '',
 
   // Monotonic generation counters to prevent stale async responses mixing across sessions/snapshots/memberships.
@@ -190,51 +190,28 @@ function abortController(refName) {
 const CONNECTION_CHANGED = 'Connection changed in another tab. Reload to use the current connection.';
 const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function connectionHeaders(generation = state.generation) {
-  return generation ? { 'X-Viewer-Generation': generation } : {};
-}
-
 function uncertainOutcome(message) {
   return Object.assign(new Error(message), { uncertain: true });
 }
 
-async function apiJSON(url, options = {}) {
+async function apiJSON(action, options = {}) {
   const epoch = state.sessionEpoch;
-  const init = {
-    method: options.method || 'GET',
-    credentials: 'same-origin',
-    headers: {
-      Accept: 'application/json',
-      ...connectionHeaders(options.generation),
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
-  };
-
   let resp;
-  let text;
   try {
-    resp = await fetch(url, init);
-    text = await resp.text();
-  } catch (err) {
+    resp = await viewerTransport.request(action, options.generation ?? state.generation, options.body, options.signal);
+  } catch {
     if (options.signal?.aborted) {
       throw Object.assign(new Error('Request cancelled'), { aborted: true });
     }
-    throw uncertainOutcome('Network error while receiving the viewer response.');
+    throw uncertainOutcome('Could not confirm the viewer response.');
   }
 
   if (resp.status === 409) {
     if (epoch === state.sessionEpoch) clearConnection(CONNECTION_CHANGED);
     throw new Error(CONNECTION_CHANGED);
   }
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    if (resp.ok) throw uncertainOutcome('Invalid or incomplete response.');
-  }
-  if (!resp.ok) {
+  const data = resp.body;
+  if (resp.status < 200 || resp.status >= 300) {
     const msg = data?.error || data?.message || `Request failed (${resp.status})`;
     throw Object.assign(new Error(msg), { status: resp.status, uncertain: resp.status >= 500 });
   }
@@ -391,17 +368,12 @@ async function startObserveStream(isInitialConnect = false) {
 
   let resp;
   try {
-    resp = await fetch('/api/observe/stream', {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: { Accept: 'text/event-stream', ...connectionHeaders() },
-      signal: controller.signal,
-    });
+    resp = await viewerTransport.observe(state.generation, controller.signal);
   } catch {
     if (controller.signal.aborted || capturedSessionEpoch !== state.sessionEpoch) return false;
     state.streamStatus = 'Disconnected';
     if (isInitialConnect) {
-      await disconnectSession('Could not reach local viewer backend.');
+      await disconnectSession('Could not start observation.');
       return false;
     }
     updateTopbar();
@@ -414,18 +386,8 @@ async function startObserveStream(isInitialConnect = false) {
     return false;
   }
 
-  if (!resp.ok) {
-    let message = `Stream rejected (${resp.status})`;
-    try {
-      const text = await resp.text();
-      if (text.trim()) {
-        const parsed = JSON.parse(text);
-        if (parsed && parsed.error) message = parsed.error;
-      }
-    } catch {
-      // ignore non-JSON error body
-    }
-
+  if (resp.status !== 200) {
+    let message = resp.body?.error || `Stream rejected (${resp.status})`;
     if (controller.signal.aborted || capturedSessionEpoch !== state.sessionEpoch) return false;
     if (resp.status === 409) {
       clearConnection(CONNECTION_CHANGED);
@@ -447,7 +409,7 @@ async function startObserveStream(isInitialConnect = false) {
 
   if (!resp.body) {
     if (isInitialConnect) {
-      await disconnectSession('Browser does not support streaming responses.');
+      await disconnectSession('Streaming is unavailable.');
       return false;
     }
     state.streamStatus = 'Disconnected';
@@ -545,7 +507,7 @@ async function pumpSSEStream(readableBody, controller, capturedSessionEpoch) {
     // Replacing a cookie in a sibling tab also closes our stream. Never
     // silently attach the old UI (or its drafts) to the new connection.
     try {
-      const current = await apiJSON('/api/session');
+      const current = await apiJSON('Status');
       if (capturedSessionEpoch === state.sessionEpoch && current.generation !== state.generation) {
         clearConnection(CONNECTION_CHANGED);
       }
@@ -654,8 +616,7 @@ async function fetchHistoryPages(capturedSessionEpoch, capturedSnapshotEpoch, is
         through: state.historyThrough,
         ...(after ? { after } : {}),
       };
-      const res = await apiJSON('/api/observe/history', {
-        method: 'POST',
+      const res = await apiJSON('History', {
         body,
         signal: controller.signal,
       });
@@ -1215,7 +1176,7 @@ async function refreshWhoamiAndInbox(
   const current = () => capturedSessionEpoch === state.sessionEpoch &&
     capturedSnapshotEpoch === state.snapshotEpoch && membershipEpoch === state.inboxEpoch;
   try {
-    const who = await apiJSON('/api/participate', { method: 'POST', body: { action: 'whoami' } });
+    const who = await apiJSON('Participate', { body: { action: 'whoami' } });
     if (!current()) return;
     if (who.consortium !== state.snapshot?.name) {
       clearConnection(CONNECTION_CHANGED);
@@ -1308,8 +1269,7 @@ async function loadInbox(loadOlder) {
     const pages = [];
     const boundaries = new Set();
     for (;;) {
-      const page = await apiJSON('/api/participate', {
-        method: 'POST',
+      const page = await apiJSON('Participate', {
         body: {
           action: 'inbox', member_id: h.memberId, limit: INBOX_PAGE_LIMIT,
           latest: true, ...(through ? { through } : {}),
@@ -1356,8 +1316,7 @@ async function openInboxMessage(dmId) {
 
   showError(els.humanAlert, '');
   try {
-    const result = await apiJSON('/api/participate', {
-      method: 'POST',
+    const result = await apiJSON('Participate', {
       body: {
         action: 'inbox',
         member_id: capturedMemberId,
@@ -1391,8 +1350,7 @@ async function ackInboxMessage(dmId) {
 
   showError(els.humanAlert, '');
   try {
-    const res = await apiJSON('/api/participate', {
-      method: 'POST',
+    const res = await apiJSON('Participate', {
       body: {
         action: 'ack',
         member_id: capturedMemberId,
@@ -1447,8 +1405,7 @@ async function sendHumanReply(dmId, bodyText) {
   renderInbox();
 
   try {
-    const res = await apiJSON('/api/participate', {
-      method: 'POST',
+    const res = await apiJSON('Participate', {
       body: {
         action: 'reply',
         member_id: capturedMemberId,
@@ -1687,7 +1644,7 @@ async function connectWithPayload(payload) {
   setConnecting(true);
   els.inputKey.value = '';
   try {
-    const res = await apiJSON('/api/session', { method: 'POST', body: payload });
+    const res = await apiJSON('Connect', { body: payload });
     if (epoch !== state.sessionEpoch) return;
     attachConnection(res);
     await startObserveStream(true);
@@ -1705,7 +1662,7 @@ async function disconnectSession(message = '') {
   const epoch = state.sessionEpoch;
   setConnecting(true);
   try {
-    await apiJSON('/api/session', { method: 'DELETE', generation });
+    await apiJSON('Disconnect', { generation });
   } catch (err) {
     if (epoch === state.sessionEpoch) {
       showError(els.connectError, message || `Could not confirm disconnect: ${err.message}`);
@@ -1716,6 +1673,31 @@ async function disconnectSession(message = '') {
 }
 
 // Event Listeners
+const notices = document.getElementById('notices');
+const noticeText = document.getElementById('notices-content');
+const noticePicker = document.getElementById('notice-picker');
+document.getElementById('close-notices').addEventListener('click', () => notices.close());
+document.getElementById('btn-notices').addEventListener('click', async () => {
+  notices.showModal();
+  if (noticePicker.options.length) return;
+  try {
+    const response = await fetch('/notices.json');
+    if (!response.ok) throw new Error();
+    const entries = await response.json();
+    // Lay out one notice at a time. The Linux runtime includes several MB.
+    for (const name of Object.keys(entries)) noticePicker.add(new Option(name, name));
+    const show = () => {
+      noticeText.textContent = entries[noticePicker.value];
+      noticeText.scrollTop = 0;
+    };
+    noticePicker.addEventListener('change', show);
+    noticePicker.disabled = false;
+    show();
+  } catch {
+    noticeText.textContent = 'Unable to load the bundled notices.';
+  }
+});
+
 els.connectForm.addEventListener('submit', (e) => {
   e.preventDefault();
   connectWithPayload({
@@ -1824,7 +1806,7 @@ els.joinForm.addEventListener('submit', async (e) => {
   showError(els.joinError, '');
   els.btnJoin.disabled = true;
   try {
-    await apiJSON('/api/participate', { method: 'POST', body: { action: 'join', alias } });
+    await apiJSON('Participate', { body: { action: 'join', alias } });
     if (capturedSessionEpoch !== state.sessionEpoch || capturedSnapshotEpoch !== state.snapshotEpoch) {
       return;
     }
@@ -1850,8 +1832,7 @@ els.btnLeave.addEventListener('click', async () => {
   showError(els.humanAlert, '');
   els.btnLeave.disabled = true;
   try {
-    await apiJSON('/api/participate', {
-      method: 'POST',
+    await apiJSON('Participate', {
       body: { action: 'leave', member_id: leavingId },
     });
     if (capturedSessionEpoch !== state.sessionEpoch || capturedSnapshotEpoch !== state.snapshotEpoch) {
@@ -1923,8 +1904,7 @@ els.composeForm.addEventListener('submit', async (e) => {
   showError(els.composeStatus, '');
 
   try {
-    const res = await apiJSON('/api/participate', {
-      method: 'POST',
+    const res = await apiJSON('Participate', {
       body: {
         action: 'send',
         member_id: capturedMemberId,
@@ -1972,7 +1952,7 @@ async function init() {
   const epoch = state.sessionEpoch;
   setConnecting(true);
   try {
-    const status = await apiJSON('/api/session');
+    const status = await apiJSON('Status');
     if (epoch !== state.sessionEpoch) return;
     if (status.default_host && !els.inputHost.value) els.inputHost.value = status.default_host;
     if (status.connected) {

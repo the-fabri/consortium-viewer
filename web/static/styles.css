@@ -116,14 +116,6 @@ textarea {
   flex-shrink: 0;
 }
 
-.brand-mark {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-tint);
-}
-
 .brand-title {
   font-size: 1.0625rem;
   font-weight: 700;
@@ -325,6 +317,37 @@ textarea {
 
 .connect-actions {
   padding-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+#notices {
+  width: min(52rem, 92vw);
+  padding: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--ink-primary);
+}
+
+#notices::backdrop {
+  background: rgb(20 26 33 / 35%);
+}
+
+#notice-picker {
+  width: 100%;
+  margin-top: 8px;
+}
+
+#notices-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: 56vh;
+  font: var(--text-sm)/1.5 var(--font-mono);
+  margin: 12px 0 0;
 }
 
 /* Alerts & Banners */

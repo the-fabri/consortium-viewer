@@ -1,12 +1,10 @@
 package server
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -18,6 +16,8 @@ import (
 
 	"github.com/the-fabri/consortium-viewer/internal/protocol"
 	"github.com/the-fabri/consortium-viewer/internal/upstream"
+	"github.com/the-fabri/consortium-viewer/internal/viewer"
+	"github.com/the-fabri/consortium-viewer/web"
 )
 
 const (
@@ -26,36 +26,14 @@ const (
 	maxRequestBody    = 2 << 20 // 2 MiB
 )
 
-type viewerSession struct {
-	id                  string
-	client              *upstream.Client
-	generation          string // public precondition; the HttpOnly cookie is still required
-	mu                  sync.Mutex
-	canParticipateKnown bool
-	canParticipate      bool
-	lifetime            context.Context
-	close               context.CancelFunc
-}
-
-func (vs *viewerSession) setCanParticipate(v bool) {
-	vs.mu.Lock()
-	defer vs.mu.Unlock()
-	vs.canParticipateKnown = true
-	vs.canParticipate = v
-}
-
-func (vs *viewerSession) participationState() (known bool, allowed bool) {
-	vs.mu.Lock()
-	defer vs.mu.Unlock()
-	return vs.canParticipateKnown, vs.canParticipate
-}
-
 // Server serves the static web viewer and proxies authenticated v2 API calls
 // over loopback without exposing upstream bearer keys or forwarding browser Origins.
 type Server struct {
 	fileServer http.Handler
 	mu         sync.RWMutex
-	sessions   map[string]*viewerSession
+	sessions   map[string]*viewer.Session
+	lifetime   context.Context
+	cancel     context.CancelFunc
 }
 
 // New creates a new local viewer HTTP handler.
@@ -64,9 +42,12 @@ func New(staticFS fs.FS) *Server {
 	if staticFS != nil {
 		fileHandler = http.FileServer(http.FS(staticFS))
 	}
+	lifetime, cancel := context.WithCancel(context.Background())
 	return &Server{
+		lifetime:   lifetime,
+		cancel:     cancel,
 		fileServer: fileHandler,
-		sessions:   make(map[string]*viewerSession),
+		sessions:   make(map[string]*viewer.Session),
 	}
 }
 
@@ -74,10 +55,35 @@ func New(staticFS fs.FS) *Server {
 func (s *Server) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id, sess := range s.sessions {
-		sess.close()
-		delete(s.sessions, id)
+	s.cancel()
+	clear(s.sessions)
+}
+
+// sessionLocked returns an empty session for a new browser. A stale generation
+// will fail even if the browser no longer has its original cookie.
+func (s *Server) sessionLocked(r *http.Request) (string, *viewer.Session) {
+	if cookie, err := r.Cookie(sessionCookieName); err == nil {
+		if sess := s.sessions[cookie.Value]; sess != nil {
+			return cookie.Value, sess
+		}
 	}
+	return "", viewer.New(s.lifetime)
+}
+
+func (s *Server) session(r *http.Request) *viewer.Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, sess := s.sessionLocked(r)
+	return sess
+}
+
+// A page loading for the first time has no generation yet. Hold the cookie
+// lookup and its snapshot together so a rotation cannot expose a new session.
+func (s *Server) status(r *http.Request) viewer.Reply {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, sess := s.sessionLocked(r)
+	return sess.Status(r.Header.Get(generationHeader))
 }
 
 // ServeHTTP enforces loopback Host & same-origin checks before routing.
@@ -103,7 +109,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", web.ContentSecurityPolicy)
 	w.Header().Set("X-Frame-Options", "DENY")
 	s.fileServer.ServeHTTP(w, r)
 }
@@ -113,11 +119,11 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/session":
 		switch r.Method {
 		case http.MethodGet:
-			s.handleGetSession(w, r)
+			writeReply(w, s.status(r))
 		case http.MethodPost:
-			s.handleCreateSession(w, r)
+			s.changeSession(w, r, true)
 		case http.MethodDelete:
-			s.handleDeleteSession(w, r)
+			s.changeSession(w, r, false)
 		default:
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
@@ -132,347 +138,85 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
 			return
 		}
-		s.handleObserveHistory(w, r)
+		handleAction(w, r, s.session(r).History)
 	case "/api/participate":
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
 			return
 		}
-		s.handleParticipation(w, r)
+		handleAction(w, r, s.session(r).Participate)
 	default:
 		writeJSONError(w, http.StatusNotFound, "unknown API route")
 	}
 }
 
-type sessionStatusResponse struct {
-	Connected      bool   `json:"connected"`
-	Host           string `json:"host,omitempty"`
-	DefaultHost    string `json:"default_host"`
-	Generation     string `json:"generation,omitempty"`
-	CanParticipate *bool  `json:"can_participate,omitempty"`
-}
-
-func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
-	resp := sessionStatusResponse{
-		Connected:   false,
-		DefaultHost: "http://127.0.0.1:7477",
-	}
-	sess := s.lookupSession(r)
-	// A fresh page can resume its cookie. A tab already bound to a connection
-	// must not read the status of an unrelated replacement.
-	if r.Header.Get(generationHeader) != "" && !matchesGeneration(sess, r) {
-		sessionChanged(w)
-		return
-	}
-	if sess != nil {
-		resp.Connected = true
-		resp.Generation = sess.generation
-		resp.Host = sess.client.BaseURL()
-		if known, allowed := sess.participationState(); known {
-			resp.CanParticipate = &allowed
+// Rotate the HttpOnly cookie atomically with a successful connection change.
+func (s *Server) changeSession(w http.ResponseWriter, r *http.Request, connect bool) {
+	var req viewer.Credentials
+	if connect {
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
 		}
 	}
-	writeJSON(w, http.StatusOK, resp)
+	generation := r.Header.Get(generationHeader)
+	s.mu.Lock()
+	id, sess := s.sessionLocked(r)
+	var reply viewer.Reply
+	if connect {
+		reply = sess.Connect(generation, req)
+	} else {
+		reply = sess.Disconnect(generation)
+	}
+	if reply.Status == http.StatusOK {
+		delete(s.sessions, id)
+		cookie := &http.Cookie{Name: sessionCookieName, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}
+		if connect {
+			cookie.Value = randomToken(32)
+			s.sessions[cookie.Value] = sess
+		} else {
+			cookie.MaxAge = -1
+		}
+		http.SetCookie(w, cookie)
+	}
+	s.mu.Unlock()
+	writeReply(w, reply)
 }
 
-type createSessionRequest struct {
-	Host string `json:"host"`
-	Key  string `json:"key"`
-}
-
-func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
-	var req createSessionRequest
+func handleAction[T any](w http.ResponseWriter, r *http.Request, action func(context.Context, string, T) viewer.Reply) {
+	var req T
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	client, err := upstream.NewClient(req.Host, req.Key)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// A tab that still shows an old session must not replace a newer
-	// one just because the browser has already installed its cookie.
-	previous := s.lookupSession(r)
-	if !matchesGeneration(previous, r) {
-		sessionChanged(w)
-		return
-	}
-	sid := randomToken(32)
-	lifetime, closeSession := context.WithCancel(context.Background())
-	sess := &viewerSession{
-		id:         sid,
-		generation: randomToken(16),
-		client:     client,
-		lifetime:   lifetime,
-		close:      closeSession,
-	}
-	s.mu.Lock()
-	if previous != nil {
-		if s.sessions[previous.id] != previous {
-			s.mu.Unlock()
-			closeSession()
-			sessionChanged(w)
-			return
-		}
-		delete(s.sessions, previous.id)
-		previous.close()
-	}
-	s.sessions[sid] = sess
-	s.mu.Unlock()
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    sid,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
-
-	writeJSON(w, http.StatusOK, sessionStatusResponse{
-		Connected:   true,
-		Generation:  sess.generation,
-		Host:        client.BaseURL(),
-		DefaultHost: "http://127.0.0.1:7477",
-	})
+	writeReply(w, action(r.Context(), r.Header.Get(generationHeader), req))
 }
 
-func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
-	sess := s.requireSession(w, r)
-	if sess == nil {
-		return
-	}
-	s.mu.Lock()
-	if s.sessions[sess.id] != sess {
-		s.mu.Unlock()
-		sessionChanged(w)
-		return
-	}
-	delete(s.sessions, sess.id)
-	s.mu.Unlock()
-	sess.close()
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
-	writeJSON(w, http.StatusOK, map[string]bool{"disconnected": true})
+func writeReply(w http.ResponseWriter, reply viewer.Reply) {
+	writeJSON(w, reply.Status, reply.Body)
 }
 
 func (s *Server) handleObserveStream(w http.ResponseWriter, r *http.Request) {
-	sess := s.requireSession(w, r)
-	if sess == nil {
-		return
-	}
-
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	// Cancellation is sticky even if the session ends between lookup and registration.
-	detach := context.AfterFunc(sess.lifetime, cancel)
-	defer detach()
-
-	resp, err := sess.client.OpenObserveStream(ctx)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return
+	viewer.Observe(r.Context(), s.session(r), r.Header.Get(generationHeader), func(reply viewer.Reply) error {
+		if reply.Status != http.StatusOK {
+			writeReply(w, reply)
+			return nil
 		}
-		status := http.StatusBadGateway
-		if errors.Is(err, upstream.ErrRedirectBlocked) {
-			status = http.StatusBadGateway
-		}
-		writeJSONError(w, status, err.Error())
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		errBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		msg := protocol.ExtractErrorMessage(errBytes, http.StatusText(resp.StatusCode))
-		writeJSONError(w, resp.StatusCode, msg)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
-
-	reader := bufio.NewReaderSize(resp.Body, 64*1024)
-	var currentEvent string
-
-	for {
-		line, readErr := reader.ReadString('\n')
-		if len(line) > 0 {
-			trimmed := strings.TrimRight(line, "\r\n")
-			if strings.HasPrefix(trimmed, "event:") {
-				currentEvent = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
-			} else if strings.HasPrefix(trimmed, "data:") && currentEvent == "snapshot" {
-				rawData := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-				var snap protocol.ObserveSnapshot
-				if json.Unmarshal([]byte(rawData), &snap) == nil {
-					sess.setCanParticipate(snap.CanParticipate)
-				}
-			} else if trimmed == "" {
-				currentEvent = ""
-			}
-
-			if _, writeErr := io.WriteString(w, line); writeErr != nil {
-				return
-			}
-			if trimmed == "" {
-				flusher.Flush()
-			}
-		}
-		if readErr != nil {
-			return
-		}
-	}
-}
-
-func (s *Server) handleObserveHistory(w http.ResponseWriter, r *http.Request) {
-	sess := s.requireSession(w, r)
-	if sess == nil {
-		return
-	}
-
-	var req struct {
-		Connection string `json:"connection"`
-		Limit      int    `json:"limit"`
-		Through    string `json:"through"`
-		After      string `json:"after,omitempty"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if strings.TrimSpace(req.Connection) == "" {
-		writeJSONError(w, http.StatusBadRequest, "connection is required")
-		return
-	}
-	if req.Limit <= 0 || req.Limit > 32 {
-		req.Limit = 32
-	}
-
-	upstreamReq := protocol.ObserveHistoryRequest{
-		Action:     "history",
-		Connection: req.Connection,
-		Limit:      req.Limit,
-		Through:    req.Through,
-		After:      req.After,
-	}
-
-	status, _, body, err := sess.client.PostJSON(r.Context(), "/v2/observe", upstreamReq)
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	forwardUpstreamResponse(w, status, body)
-}
-
-func (s *Server) handleParticipation(w http.ResponseWriter, r *http.Request) {
-	sess := s.requireSession(w, r)
-	if sess == nil {
-		return
-	}
-	if known, allowed := sess.participationState(); known && !allowed {
-		writeJSONError(w, http.StatusUnauthorized, "observation-only connection cannot call /v2/participate")
-		return
-	}
-
-	var req protocol.ParticipantActionRequest
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	switch req.Action {
-	case "whoami", "join":
-		// Does not require member_id.
-	case "leave", "inbox", "ack", "send", "reply":
-		if strings.TrimSpace(req.MemberID) == "" {
-			writeJSONError(w, http.StatusBadRequest, "member_id is required for this action")
-			return
-		}
-	default:
-		writeJSONError(w, http.StatusBadRequest, "unsupported participation action")
-		return
-	}
-
-	if req.Action == "send" && strings.TrimSpace(req.ToID) == "" {
-		writeJSONError(w, http.StatusBadRequest, "to_id is required for send")
-		return
-	}
-	status, _, body, err := sess.client.PostJSON(r.Context(), "/v2/participate", req)
-	if err != nil {
-		// Never automatically retry send/reply or any mutating action on transport error.
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	forwardUpstreamResponse(w, status, body)
-}
-
-func (s *Server) lookupSession(r *http.Request) *viewerSession {
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil || cookie.Value == "" {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
 		return nil
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.sessions[cookie.Value]
-}
-
-// Compare the tab's original connection with the current browser cookie.
-// An empty generation is valid only for creating a brand new session.
-func matchesGeneration(sess *viewerSession, r *http.Request) bool {
-	expected := r.Header.Get(generationHeader)
-	if sess == nil {
-		return expected == ""
-	}
-	return expected == sess.generation
-}
-
-func sessionChanged(w http.ResponseWriter) {
-	writeJSONError(w, http.StatusConflict, "Connection changed in another tab. Reload to use the current connection.")
-}
-
-func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *viewerSession {
-	sess := s.lookupSession(r)
-	if !matchesGeneration(sess, r) {
-		sessionChanged(w)
-		return nil
-	}
-	if sess == nil {
-		writeJSONError(w, http.StatusUnauthorized, "no active connection session")
-		return nil
-	}
-	return sess
-}
-
-func forwardUpstreamResponse(w http.ResponseWriter, status int, body []byte) {
-	if status >= 400 {
-		msg := protocol.ExtractErrorMessage(body, http.StatusText(status))
-		writeJSONError(w, status, msg)
-		return
-	}
-	if !json.Valid(body) {
-		writeJSONError(w, http.StatusBadGateway, "upstream returned invalid or empty JSON")
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	}, func(frame []byte) error {
+		_, err := w.Write(frame)
+		flusher.Flush()
+		return err
+	})
 }
 
 func isAllowedLoopbackHostHeader(hostHeader string) bool {

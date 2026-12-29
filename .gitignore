@@ -5,3 +5,4 @@
 *.viewer
 .env
 .env.*
+/scripts/__pycache__/

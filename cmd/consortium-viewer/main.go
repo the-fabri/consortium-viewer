@@ -18,7 +18,7 @@ import (
 	"github.com/the-fabri/consortium-viewer/web"
 )
 
-// Release archives set version at link time. go install embeds the module version.
+// Release builds set version at link time. go install embeds the module version.
 var version string
 
 func buildVersion() string {
@@ -33,30 +33,51 @@ func buildVersion() string {
 
 func main() {
 	showVersion := flag.Bool("version", false, "Print the viewer version and exit")
-	addr := flag.String("addr", "127.0.0.1:7480", "Loopback bind address for the viewer web UI (must be 127.0.0.1, localhost, or [::1])")
+	webMode := flag.Bool("web", false, "Serve the viewer in a browser instead of opening the desktop window")
+	addr := flag.String("addr", "", "Loopback address for --web (default 127.0.0.1:7480)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("consortium-viewer", buildVersion())
 		return
 	}
 
-	host, _, err := net.SplitHostPort(*addr)
+	if flag.NArg() != 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if !*webMode {
+		if *addr != "" {
+			log.Fatal("--addr requires --web")
+		}
+		if err := runDesktop(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	runWeb(*addr)
+}
+
+func runWeb(addr string) {
+	if addr == "" {
+		addr = "127.0.0.1:7480"
+	}
+	host, _, err := net.SplitHostPort(addr)
 	if err != nil || !upstream.IsLoopbackHostname(host) {
-		log.Fatalf("refusing to bind non-loopback address %q: viewer backend must run on loopback only (127.0.0.1, localhost, or [::1])", *addr)
+		log.Fatalf("refusing to bind non-loopback address %q: viewer backend must run on loopback only (127.0.0.1, localhost, or [::1])", addr)
 	}
 
 	viewerSrv := server.New(web.StaticFS())
 	defer viewerSrv.Close()
 
 	httpSrv := &http.Server{
-		Addr:              *addr,
+		Addr:              addr,
 		Handler:           viewerSrv,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	ln, err := net.Listen("tcp", *addr)
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		log.Fatalf("failed to listen on %s: %v", *addr, err)
+		log.Fatalf("failed to listen on %s: %v", addr, err)
 	}
 
 	fmt.Printf("Consortium Viewer running at http://%s\n", ln.Addr().String())

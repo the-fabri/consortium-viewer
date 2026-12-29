@@ -6,6 +6,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const vm = require('node:vm');
 
+const browserTransport = readFileSync(join(__dirname, 'static/transport.js'), 'utf8');
 const source = readFileSync(join(__dirname, 'static/app.js'), 'utf8');
 const html = readFileSync(join(__dirname, 'static/index.html'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -50,6 +51,7 @@ async function app() {
     AbortController, TextDecoder,
     fetch: async () => json({ connected: false }),
   });
+  vm.runInContext(browserTransport, context, { filename: 'transport.js' });
   vm.runInContext(source, context, { filename: 'app.js' });
   await tick();
   return Object.assign(context, vm.runInContext('({ state, els })', context));
@@ -270,4 +272,58 @@ test('only a complete send success clears the submitted draft', async () => {
   c.fetch = async () => json(sent);
   await c.els.composeForm.fire('submit');
   assert.equal(c.els.inputDmBody.value, '');
+});
+
+function ipc() {
+  const context = vm.createContext({ TextDecoder, ReadableStream });
+  vm.runInContext(readFileSync(join(__dirname, 'desktop/transport.js'), 'utf8'), context);
+  const stream = {
+    OPEN: 1, readyState: 1,
+    send(value) { this.sent = value; },
+    push(value) { this.onmessage({ data: new TextEncoder().encode(value).buffer }); },
+    close() { this.readyState = 3; this.onclose(); },
+  };
+  const transport = context.desktopTransport(() => ({
+    Stream(name) { assert.equal(name, 'observe'); return stream; },
+  }));
+  return { transport, stream };
+}
+
+test('IPC reports stream rejections before the UI starts consuming frames', async () => {
+  const { transport, stream } = ipc();
+  const opened = transport.observe('first', new AbortController().signal);
+  await tick();
+  stream.onopen();
+  assert.equal(stream.sent, '"first"');
+  stream.push(JSON.stringify({ status: 401, body: { error: 'expired' } }));
+  const reply = await opened;
+  assert.equal(reply.status, 401);
+  assert.equal(reply.body.error, 'expired');
+  assert.equal(stream.readyState, 3);
+});
+
+test('IPC preserves an immediate snapshot and closes the stream on disconnect', async () => {
+  const { transport, stream } = ipc();
+  const controller = new AbortController();
+  const opened = transport.observe('second', controller.signal);
+  await tick();
+  stream.onopen();
+  stream.push('{"status":200}');
+  const frame = 'event: snapshot\ndata: {"name":"연합체"}\n\n';
+  stream.push(frame);
+  const reader = (await opened).body.getReader();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), frame);
+  controller.abort();
+  assert.equal((await reader.read()).done, true);
+  assert.equal(stream.readyState, 3);
+});
+
+test('closing a window during an IPC handshake never waits for the host', async () => {
+  const { transport, stream } = ipc();
+  const controller = new AbortController();
+  const pending = transport.observe('third', controller.signal);
+  await tick();
+  controller.abort();
+  await assert.rejects(pending, /cancelled/);
+  assert.equal(stream.readyState, 3);
 });
