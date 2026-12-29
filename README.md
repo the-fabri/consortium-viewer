@@ -28,6 +28,8 @@ Select **Disconnect** to switch hosts or keys. Quitting the app ends observation
 
 ## Optional browser mode
 
+On Linux, the desktop window needs `bubblewrap` and `xdg-dbus-proxy` for WebKit's sandbox. Some systems, including Ubuntu 24.04 with restricted user namespaces, can block that sandbox. If the app exits with a `bwrap` permission error, keep your security settings in place and use browser mode.
+
 Run `consortium-viewer --web` and open [the local viewer](http://127.0.0.1:7480). To choose another loopback port, run `consortium-viewer --web --addr 127.0.0.1:7481`. Use the path to the executable if it is outside your PATH. Never expose this interface through a public proxy.
 
 Tabs in a browser profile share a session cookie. If another tab replaces the connection, reload to use the new session. Closing a tab ends its stream. **Disconnect** clears the shared session, and stopping the process clears all sessions. Press Ctrl+C when running in a terminal.

@@ -52,25 +52,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             binutils libgtk-4-1 libgtk-4-common libwebkitgtk-6.0-4 \
             libglib2.0-bin glib-networking gsettings-desktop-schemas \
-            nsis xvfb xauth xdotool dbus-x11
-      - name: Build and open the Linux package
+            nsis
+      - name: Build the Linux package and check explicit browser mode
         env:
           ARCH: ${{ matrix.arch }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
-          GDK_BACKEND: x11
-          LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           python3 scripts/package.py "$VERSION" "linux-$ARCH"
           app=$(realpath dist/*.AppImage)
           test "$("$app" --version)" = "consortium-viewer $VERSION"
-          xvfb-run -a dbus-run-session -- bash -eu -c '
-            "$1" &
-            pid=$!
-            trap "kill $pid 2>/dev/null || true" EXIT
-            timeout 45 xdotool search --sync --onlyvisible --name "^Consortium Viewer$"
-            sleep 3
-            kill -0 "$pid"
-          ' bash "$app"
+          "$app" --web --addr 127.0.0.1:7480 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --retry 5 --retry-connrefused --max-time 5 -fsS http://127.0.0.1:7480/ > "$RUNNER_TEMP/viewer.html"
+          grep -F '<title>Consortium Viewer</title>' "$RUNNER_TEMP/viewer.html"
+          kill -0 "$pid"
       - name: Build the universal disk image and per-user installer
         if: matrix.arch == 'amd64'
         run: |
@@ -82,6 +78,46 @@ jobs:
           path: dist/consortium-viewer-*
           if-no-files-found: error
           compression-level: 0
+
+  linux:
+    needs: build
+    # Use a desktop runtime with a bubblewrap profile. Keep AppArmor and
+    # WebKit's process sandbox enabled on the hosted runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            arch: amd64
+          - os: ubuntu-26.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages-${{ matrix.arch }}
+      - name: Launch the packaged desktop with WebKit sandboxing
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap xdg-dbus-proxy xvfb xauth xdotool dbus-x11 gsettings-desktop-schemas
+          bwrap --unshare-user --ro-bind / / -- /usr/bin/true
+          app=$(realpath ./*.AppImage)
+          chmod +x "$app"
+          test "$("$app" --version)" = "consortium-viewer $VERSION"
+          xvfb-run -a dbus-run-session -- bash -eu -c '
+            "$1" &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            timeout 45 xdotool search --sync --onlyvisible --name "^Consortium Viewer$"
+            sleep 3
+            kill -0 "$pid"
+          ' bash "$app"
 
   macos:
     needs: build
