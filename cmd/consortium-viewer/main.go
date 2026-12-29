@@ -1,0 +1,79 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"syscall"
+	"time"
+
+	"github.com/the-fabri/consortium-viewer/internal/server"
+	"github.com/the-fabri/consortium-viewer/internal/upstream"
+	"github.com/the-fabri/consortium-viewer/web"
+)
+
+// Release archives set version at link time. go install embeds the module version.
+var version string
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "devel"
+}
+
+func main() {
+	showVersion := flag.Bool("version", false, "Print the viewer version and exit")
+	addr := flag.String("addr", "127.0.0.1:7480", "Loopback bind address for the viewer web UI (must be 127.0.0.1, localhost, or [::1])")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println("consortium-viewer", buildVersion())
+		return
+	}
+
+	host, _, err := net.SplitHostPort(*addr)
+	if err != nil || !upstream.IsLoopbackHostname(host) {
+		log.Fatalf("refusing to bind non-loopback address %q: viewer backend must run on loopback only (127.0.0.1, localhost, or [::1])", *addr)
+	}
+
+	viewerSrv := server.New(web.StaticFS())
+	defer viewerSrv.Close()
+
+	httpSrv := &http.Server{
+		Addr:              *addr,
+		Handler:           viewerSrv,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatalf("failed to listen on %s: %v", *addr, err)
+	}
+
+	fmt.Printf("Consortium Viewer running at http://%s\n", ln.Addr().String())
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		<-sigCh
+		fmt.Println("\nShutting down Consortium Viewer...")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		viewerSrv.Close()
+		_ = httpSrv.Shutdown(ctx)
+	}()
+
+	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("server error: %v", err)
+	}
+}

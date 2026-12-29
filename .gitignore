@@ -1,0 +1,7 @@
+/consortium-viewer
+/consortium-viewer.exe
+/dist/
+*.key
+*.viewer
+.env
+.env.*

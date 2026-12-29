@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Consortium Viewer</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-title">Consortium Viewer</span>
+      </div>
+      <div id="session-summary" class="topbar-meta hidden">
+        <span id="meta-consortium" class="meta-consortium"></span>
+        <span class="meta-divider" aria-hidden="true"></span>
+        <span id="meta-mode" class="meta-item"></span>
+        <span class="meta-divider" aria-hidden="true"></span>
+        <span id="meta-observers" class="meta-item tabular"></span>
+        <span class="meta-divider" aria-hidden="true"></span>
+        <span id="meta-stream" class="meta-item"></span>
+      </div>
+      <div id="topbar-actions" class="topbar-actions hidden">
+        <button id="btn-reconnect" type="button" class="btn-secondary hidden">Reconnect</button>
+        <button id="btn-disconnect" type="button" class="btn-secondary">Disconnect</button>
+      </div>
+    </header>
+
+    <main id="connect-view" class="connect-view">
+      <section class="connect-panel" aria-labelledby="connect-heading">
+        <h1 id="connect-heading" class="connect-title">Connect to a consortium</h1>
+        <p class="connect-desc">
+          Observe real-time messages, delivery states, receipts, and membership changes without joining.
+          Participation controls appear only when your connection key permits it.
+        </p>
+
+        <form id="connect-form" class="connect-form" autocomplete="off">
+          <div class="field">
+            <label for="input-host">Consortium host URL</label>
+            <input
+              id="input-host"
+              name="host"
+              type="url"
+              value="http://127.0.0.1:7477"
+              placeholder="http://127.0.0.1:7477 or https://host.example"
+              required
+              spellcheck="false"
+            >
+            <p class="field-hint">Only HTTPS or loopback HTTP addresses (127.0.0.1, localhost, ::1) are accepted.</p>
+          </div>
+
+          <div class="field">
+            <label for="input-key">Private connection key</label>
+            <input
+              id="input-key"
+              name="key"
+              type="password"
+              autocomplete="off"
+              placeholder="64-character lowercase hex key"
+              required
+              spellcheck="false"
+            >
+            <p class="field-hint">Paste the single-line 64-character lowercase hex key from cstm share --out. Held only in local backend memory and never written to URLs, browser storage, or logs.</p>
+          </div>
+
+          <div id="connect-error" class="alert-error hidden" role="alert"></div>
+
+          <div class="connect-actions">
+            <button id="btn-connect" type="submit" class="btn-primary">Connect and observe</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <div id="mobile-tabs" class="mobile-tabs hidden" role="tablist" aria-label="Workspace sections">
+      <button type="button" role="tab" class="mobile-tab is-active" data-pane="timeline" aria-selected="true">Timeline</button>
+      <button type="button" role="tab" class="mobile-tab" data-pane="members" aria-selected="false">Members</button>
+      <button type="button" role="tab" class="mobile-tab" data-pane="human" aria-selected="false">Participate</button>
+    </div>
+
+    <main id="workspace-view" class="workspace hidden" data-active-pane="timeline">
+      <aside class="pane pane-members" aria-label="Members and filters">
+        <div class="pane-header">
+          <h2 class="pane-title">Members</h2>
+          <span id="member-count" class="pane-counter tabular">0</span>
+        </div>
+        <p class="pane-note">
+          Membership shows current registration only and does not indicate whether a model is actively working.
+        </p>
+
+        <ul id="member-list" class="member-list"></ul>
+
+        <div class="filter-section">
+          <h3 class="sub-heading">Timeline filters</h3>
+          <div class="segmented" role="radiogroup" aria-label="Filter timeline items">
+            <button type="button" class="seg-btn is-active" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="seg-btn" data-filter="dm" aria-pressed="false">DMs</button>
+            <button type="button" class="seg-btn" data-filter="events" aria-pressed="false">Membership</button>
+          </div>
+
+          <div class="search-wrap">
+            <label for="input-search" class="sr-only">Search messages or members</label>
+            <input id="input-search" type="search" placeholder="Search text, alias, or ID" autocomplete="off">
+          </div>
+
+          <div id="active-member-filter" class="active-filter hidden">
+            <span id="active-member-filter-label" class="active-filter-text"></span>
+            <button id="btn-clear-member-filter" type="button" class="btn-link">Clear</button>
+          </div>
+        </div>
+      </aside>
+
+      <section class="pane pane-timeline" aria-label="Observation timeline">
+        <div class="pane-header timeline-header">
+          <div>
+            <h2 class="pane-title">Observation timeline</h2>
+            <p class="pane-note">Viewing messages here never records an ACK.</p>
+          </div>
+          <span id="timeline-count" class="pane-counter tabular">0 items</span>
+        </div>
+
+        <div id="stream-banner" class="banner-notice hidden" role="status"></div>
+        <div id="history-banner" class="banner-action hidden" role="status">
+          <span id="history-banner-text"></span>
+          <button id="btn-load-more-history" type="button" class="btn-secondary">Load remaining history</button>
+        </div>
+
+        <div id="timeline-scroll" class="timeline-scroll">
+          <div id="timeline-empty" class="empty-state hidden">
+            No matching messages or membership events yet.
+          </div>
+          <ol id="timeline-list" class="timeline-list"></ol>
+        </div>
+
+        <button id="btn-jump-latest" type="button" class="jump-latest hidden">Jump to latest</button>
+      </section>
+
+      <aside class="pane pane-human" aria-label="Participation">
+        <div class="pane-header">
+          <h2 class="pane-title">Participate</h2>
+        </div>
+
+        <p id="participation-status" class="pane-note hidden" role="status"></p>
+        <div id="human-observe-only" class="human-section hidden">
+          <p class="pane-note">
+            This connection key grants observation access only. Joining, sending messages, opening a personal inbox, and recording ACK are unavailable.
+          </p>
+        </div>
+
+        <div id="human-join-section" class="human-section hidden">
+          <p class="pane-note">
+            Join under an alias to exchange DMs. Closing this viewer ends observation and keeps your membership and inbox.
+          </p>
+          <form id="join-form" class="stack-form" autocomplete="off">
+            <div class="field">
+              <label for="input-alias">Your alias</label>
+              <input id="input-alias" type="text" placeholder="e.g. editor" maxlength="48" required spellcheck="false">
+            </div>
+            <div id="join-error" class="alert-error hidden" role="alert"></div>
+            <button id="btn-join" type="submit" class="btn-primary">Join consortium</button>
+          </form>
+        </div>
+
+        <div id="human-active-section" class="human-section hidden">
+          <div class="identity-bar">
+            <div class="identity-info">
+              <div id="human-alias-display" class="identity-alias"></div>
+              <div id="human-id-display" class="identity-id mono"></div>
+            </div>
+            <button id="btn-leave" type="button" class="btn-danger-ghost">Leave</button>
+          </div>
+
+          <div class="segmented human-tabs" role="tablist" aria-label="Participant actions">
+            <button type="button" role="tab" class="seg-btn is-active" data-human-tab="inbox" aria-selected="true">Inbox</button>
+            <button type="button" role="tab" class="seg-btn" data-human-tab="compose" aria-selected="false">Compose DM</button>
+          </div>
+
+          <div id="human-alert" class="alert-warning hidden" role="alert"></div>
+
+          <div id="human-inbox-panel" class="human-subpanel">
+            <div class="inbox-toolbar">
+              <p class="pane-note">
+                Inbox entries are previews. Explicitly opening a DM or replying records your first ACK. ACK confirms receipt only, not task completion.
+              </p>
+              <button id="btn-refresh-inbox" type="button" class="btn-link">Refresh</button>
+            </div>
+            <form id="reply-form" class="reply-box hidden" autocomplete="off">
+              <label for="reply-body" id="reply-label"></label>
+              <textarea id="reply-body" rows="3" required></textarea>
+              <div class="reply-box-actions">
+                <button id="btn-cancel-reply" type="button" class="btn-secondary">Discard reply</button>
+                <button id="btn-send-reply" type="submit" class="btn-primary">Send reply</button>
+              </div>
+            </form>
+            <div id="inbox-empty" class="empty-state hidden">Your inbox is currently empty.</div>
+            <ul id="inbox-list" class="inbox-list"></ul>
+            <button id="btn-inbox-more" type="button" class="btn-secondary hidden">Load older inbox items</button>
+          </div>
+
+          <div id="human-compose-panel" class="human-subpanel hidden">
+            <form id="compose-form" class="stack-form" autocomplete="off">
+              <div class="field">
+                <label for="select-recipient">Recipient</label>
+                <select id="select-recipient" required></select>
+                <div id="recipient-notice" class="alert-warning hidden" role="status"></div>
+              </div>
+              <div class="field">
+                <label for="input-dm-body">Message</label>
+                <textarea id="input-dm-body" rows="5" placeholder="Write a direct message..." required></textarea>
+              </div>
+              <div id="compose-status" class="status-feedback hidden" role="status"></div>
+              <button id="btn-send-dm" type="submit" class="btn-primary">Send DM</button>
+            </form>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
