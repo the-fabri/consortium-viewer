@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/the-fabri/consortium-viewer/internal/protocol"
+	"github.com/the-fabri/consortium-viewer/internal/updates"
 	"github.com/the-fabri/consortium-viewer/internal/upstream"
 	"github.com/the-fabri/consortium-viewer/internal/viewer"
 	"github.com/the-fabri/consortium-viewer/web"
@@ -30,6 +32,7 @@ const (
 // over loopback without exposing upstream bearer keys or forwarding browser Origins.
 type Server struct {
 	fileServer http.Handler
+	updates    *updates.Checker
 	mu         sync.RWMutex
 	sessions   map[string]*viewer.Session
 	lifetime   context.Context
@@ -37,13 +40,14 @@ type Server struct {
 }
 
 // New creates a new local viewer HTTP handler.
-func New(staticFS fs.FS) *Server {
+func New(staticFS fs.FS, checker *updates.Checker) *Server {
 	var fileHandler http.Handler
 	if staticFS != nil {
 		fileHandler = http.FileServer(http.FS(staticFS))
 	}
 	lifetime, cancel := context.WithCancel(context.Background())
 	return &Server{
+		updates:    checker,
 		lifetime:   lifetime,
 		cancel:     cancel,
 		fileServer: fileHandler,
@@ -116,6 +120,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/api/updates":
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		if media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); media != "application/json" {
+			writeJSONError(w, http.StatusUnsupportedMediaType, "JSON required")
+			return
+		}
+		var req updates.Request
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		report, err := s.updates.Check(r.Context(), req)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, report)
 	case "/api/session":
 		switch r.Method {
 		case http.MethodGet:

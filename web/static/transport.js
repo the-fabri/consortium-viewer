@@ -24,6 +24,16 @@ const viewerTransport = (() => {
   }
 
   return {
+    async updates(request) {
+      const response = await fetch('/api/updates', {
+        method: 'POST', credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+      if (!response.ok) throw new Error('Update service unavailable.');
+      return response.json();
+    },
+
     async request(action, generation, body, signal) {
       const [method, url] = routes[action];
       const response = await fetch(url, {

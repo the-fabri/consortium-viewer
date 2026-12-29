@@ -23,6 +23,7 @@ type Member struct {
 type ObserveSnapshot struct {
 	Connection     string   `json:"connection"`
 	Name           string   `json:"name"`
+	ServerVersion  string   `json:"server_version,omitempty"`
 	CanParticipate bool     `json:"can_participate"`
 	ObserverCount  int      `json:"observer_count"`
 	Members        []Member `json:"members"`

@@ -16,6 +16,7 @@ import (
 
 	"github.com/the-fabri/consortium-viewer/internal/protocol"
 	"github.com/the-fabri/consortium-viewer/internal/server"
+	"github.com/the-fabri/consortium-viewer/internal/updates"
 	"github.com/the-fabri/consortium-viewer/web"
 )
 
@@ -194,7 +195,7 @@ func TestRealCstmIntegration(t *testing.T) {
 	}()
 
 	// 3. Start our local viewer proxy server.
-	viewerSrv := server.New(web.StaticFS())
+	viewerSrv := server.New(web.StaticFS(), updates.New("devel", true))
 	viewerHTTP := httptest.NewServer(viewerSrv)
 	t.Cleanup(func() {
 		viewerSrv.Close()
@@ -233,7 +234,7 @@ func TestRealCstmIntegration(t *testing.T) {
 	if err := json.Unmarshal([]byte(snapAData), &snapA); err != nil {
 		t.Fatalf("unmarshal snapshot A: %v (raw=%s)", err, snapAData)
 	}
-	if snapA.Name != "demo" || snapA.CanParticipate || snapA.ObserverCount != 1 {
+	if snapA.Name != "demo" || snapA.CanParticipate || snapA.ObserverCount != 1 || snapA.ServerVersion != "" {
 		t.Fatalf("unexpected observe-only snapshot: %+v", snapA)
 	}
 	if len(snapA.Members) != 1 || snapA.Members[0].Alias != "author" {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/the-fabri/consortium-viewer/internal/server"
+	"github.com/the-fabri/consortium-viewer/internal/updates"
 	"github.com/the-fabri/consortium-viewer/internal/upstream"
 	"github.com/the-fabri/consortium-viewer/web"
 )
@@ -33,6 +34,7 @@ func buildVersion() string {
 
 func main() {
 	showVersion := flag.Bool("version", false, "Print the viewer version and exit")
+	noUpdates := flag.Bool("no-update-check", false, "Disable all GitHub update checks for this launch")
 	webMode := flag.Bool("web", false, "Serve the viewer in a browser instead of opening the desktop window")
 	addr := flag.String("addr", "", "Loopback address for --web (default 127.0.0.1:7480)")
 	flag.Parse()
@@ -45,19 +47,20 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	checker := updates.New(buildVersion(), *noUpdates)
 	if !*webMode {
 		if *addr != "" {
 			log.Fatal("--addr requires --web")
 		}
-		if err := runDesktop(); err != nil {
+		if err := runDesktop(checker); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
-	runWeb(*addr)
+	runWeb(*addr, checker)
 }
 
-func runWeb(addr string) {
+func runWeb(addr string, checker *updates.Checker) {
 	if addr == "" {
 		addr = "127.0.0.1:7480"
 	}
@@ -66,7 +69,7 @@ func runWeb(addr string) {
 		log.Fatalf("refusing to bind non-loopback address %q: viewer backend must run on loopback only (127.0.0.1, localhost, or [::1])", addr)
 	}
 
-	viewerSrv := server.New(web.StaticFS())
+	viewerSrv := server.New(web.StaticFS(), checker)
 	defer viewerSrv.Close()
 
 	httpSrv := &http.Server{

@@ -23,9 +23,17 @@
         <span class="meta-divider" aria-hidden="true"></span>
         <span id="meta-stream" class="meta-item"></span>
       </div>
-      <div id="topbar-actions" class="topbar-actions hidden">
-        <button id="btn-reconnect" type="button" class="btn-secondary hidden">Reconnect</button>
-        <button id="btn-disconnect" type="button" class="btn-secondary">Disconnect</button>
+      <div class="topbar-actions">
+        <button id="btn-updates" type="button" class="btn-secondary" aria-haspopup="dialog" aria-controls="updates-dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10a9 9 0 0 1 15-4l3 3m0-6v6h-6M21 14a9 9 0 0 1-15 4l-3-3m0 6v-6h6"/>
+          </svg>
+          Updates<span id="update-count" class="hidden" aria-live="polite"></span>
+        </button>
+        <div id="topbar-actions" class="topbar-actions hidden">
+          <button id="btn-reconnect" type="button" class="btn-secondary hidden">Reconnect</button>
+          <button id="btn-disconnect" type="button" class="btn-secondary">Disconnect</button>
+        </div>
       </div>
     </header>
 
@@ -219,6 +227,39 @@
     </main>
   </div>
 
+  <dialog id="updates-dialog" aria-labelledby="updates-heading">
+    <div class="pane-header">
+      <h2 id="updates-heading" class="pane-title">Versions &amp; updates</h2>
+      <button type="button" id="close-updates" class="btn-secondary" autofocus>Close</button>
+    </div>
+    <div class="version-row">
+      <div><strong>Consortium Viewer</strong><div id="viewer-version" class="version"></div></div>
+      <div class="release-info">
+        <span id="viewer-status"></span>
+        <a id="viewer-release" class="hidden" target="_blank" rel="noopener noreferrer">Viewer release notes ↗</a>
+      </div>
+      <p id="viewer-upgrade" class="hidden">Download the app from the release page or use Homebrew.
+        <code>brew upgrade --cask the-fabri/tap/consortium-viewer</code>
+      </p>
+    </div>
+    <div class="version-row">
+      <div><strong>Consortium host</strong><div id="host-version" class="version"></div></div>
+      <div class="release-info">
+        <span id="host-status"></span>
+        <a id="host-release" class="hidden" target="_blank" rel="noopener noreferrer">Host release notes ↗</a>
+      </div>
+      <p id="host-upgrade" class="hidden">Ask the host operator to upgrade cstm and restart the sharing server.</p>
+    </div>
+    <label class="update-option">
+      <input type="checkbox" id="auto-updates" aria-describedby="updates-info" disabled>
+      Check automatically each day
+    </label>
+    <p id="updates-info">Checks both public GitHub release lists, including Early Access. Versions are compared on this device. Nothing is installed automatically.</p>
+    <div class="update-footer">
+      <span id="check-status" role="status"></span>
+      <button type="button" id="check-updates" class="btn-primary" disabled>Check now</button>
+    </div>
+  </dialog>
   <dialog id="notices" aria-labelledby="notices-heading">
     <div class="pane-header">
       <h2 id="notices-heading" class="pane-title">Third-party notices</h2>
@@ -228,6 +269,7 @@
     <pre id="notices-content" tabindex="0">Loading…</pre>
   </dialog>
   <script src="/transport.js"></script>
+  <script src="/updates.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

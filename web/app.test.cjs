@@ -7,6 +7,7 @@ const { join } = require('node:path');
 const vm = require('node:vm');
 
 const browserTransport = readFileSync(join(__dirname, 'static/transport.js'), 'utf8');
+const updatePanel = readFileSync(join(__dirname, 'static/updates.js'), 'utf8');
 const source = readFileSync(join(__dirname, 'static/app.js'), 'utf8');
 const html = readFileSync(join(__dirname, 'static/index.html'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -32,26 +33,30 @@ class Element {
   fire(type) { return this.handlers[type]({ preventDefault() {} }); }
   append() {}
   setAttribute() {}
+  removeAttribute(name) { delete this[name]; }
   focus() {}
 }
 
-async function app() {
+async function app(onUpdate = () => json({ version: 'devel', disabled: true })) {
+  const elements = new Map();
   const context = vm.createContext({
     document: {
       getElementById(id) {
         assert.ok(html.includes(`id="${id}"`), `missing element ${id}`);
-        return new Element();
+        if (!elements.has(id)) elements.set(id, new Element());
+        return elements.get(id);
       },
       createElement: () => new Element(),
       createDocumentFragment: () => new Element(),
       createTextNode: () => new Element(),
       querySelectorAll: () => [],
     },
-    window: { addEventListener() {} },
+    window: { addEventListener() {}, clearTimeout() {}, setTimeout() {} },
     AbortController, TextDecoder,
-    fetch: async () => json({ connected: false }),
+    fetch: async (url, options) => url === '/api/updates' ? onUpdate(options) : json({ connected: false }),
   });
   vm.runInContext(browserTransport, context, { filename: 'transport.js' });
+  vm.runInContext(updatePanel, context, { filename: 'updates.js' });
   vm.runInContext(source, context, { filename: 'app.js' });
   await tick();
   return Object.assign(context, vm.runInContext('({ state, els })', context));
@@ -272,6 +277,86 @@ test('only a complete send success clears the submitted draft', async () => {
   c.fetch = async () => json(sent);
   await c.els.composeForm.fire('submit');
   assert.equal(c.els.inputDmBody.value, '');
+});
+
+test('version notices track only the live host, even while history is loading', async () => {
+  const requests = [];
+  const c = await app(req => {
+    requests.push([req.credentials, req.body, Object.keys(req.headers)]);
+    return json({
+      version: 'v0.9.4', automatic: true,
+      releases: { viewer: { tag: 'v0.10.0' }, host: { tag: 'v1.1.0' } },
+    });
+  });
+  const el = c.document.getElementById;
+  assert.equal(el('update-count').textContent, '1');
+  assert.match(el('viewer-status').textContent, /v0\.10\.0 available/);
+  assert.equal(el('viewer-release').href, 'https://github.com/the-fabri/consortium-viewer/releases/tag/v0.10.0');
+  joined(c);
+  assert.equal(el('host-version').textContent, 'Version not shared');
+  c.state.loadingHistory = true;
+  let writer;
+  const stream = new ReadableStream({ start(s) { writer = s; } });
+  const pumping = c.pumpSSEStream(stream, new AbortController(), c.state.sessionEpoch);
+  async function version(data) {
+    writer.enqueue(new TextEncoder().encode('event: server.version\ndata: ' + JSON.stringify(data) + '\n\n'));
+    await tick();
+  }
+  await version({ server_version: '1.0.12' });
+  assert.equal(el('update-count').textContent, '2');
+  assert.equal(el('host-version').textContent, 'v1.0.12');
+  assert.equal(el('host-release').href, 'https://github.com/the-fabri/consortium/releases/tag/v1.1.0');
+  await version({});
+  assert.equal(el('update-count').textContent, '1');
+  assert.ok(el('host-release').hidden);
+  assert.equal(el('host-release').href, undefined);
+  assert.equal(el('host-version').textContent, 'Version not shared');
+  await version({ server_version: '1.0.0/../../untrusted' });
+  assert.equal(el('host-version').textContent, 'Version not shared');
+  await version({ server_version: '1.1.0' });
+  assert.equal(el('host-status').textContent, 'No newer release');
+  assert.equal(c.state.bufferedEvents.length, 0);
+  writer.close();
+  await pumping;
+  c.clearConnection();
+  assert.equal(el('host-version').textContent, 'Connect to a host');
+  assert.deepEqual(requests, ['status', 'auto'].map(action => ['omit', JSON.stringify({ action }), ['Content-Type']]));
+});
+
+test('manual checks work with automatic checks off and never mistake failure for current', async () => {
+  const actions = [];
+  const c = await app(req => {
+    const request = JSON.parse(req.body);
+    actions.push(request);
+    return json({ version: '0.10.4', automatic: request.automatic || false, releases: { viewer: {}, host: {} } });
+  });
+  const el = c.document.getElementById;
+  assert.equal(el('viewer-version').textContent, 'v0.10.4');
+  assert.equal(el('viewer-status').textContent, 'Not checked');
+  await el('check-updates').fire('click');
+  assert.equal(el('viewer-status').textContent, 'Unavailable');
+  assert.ok(el('update-count').hidden);
+  el('auto-updates').checked = true;
+  await el('auto-updates').fire('change');
+  assert.deepEqual(actions, [
+    { action: 'status' }, { action: 'manual' }, { action: 'configure', automatic: true }, { action: 'auto' },
+  ]);
+});
+
+test('a late update check cannot restore the version of a previous host', async () => {
+  let finish;
+  const c = await app(() => new Promise(resolve => { finish = resolve; }));
+  joined(c);
+  await c.handleSnapshot({ name: 'alpha', server_version: '0.1.0', members: [] }, c.state.sessionEpoch);
+  const el = c.document.getElementById;
+  assert.equal(el('host-version').textContent, 'v0.1.0');
+  c.clearConnection();
+  joined(c);
+  finish(json({ version: 'devel', releases: { viewer: { tag: 'v0.2.0' }, host: { tag: 'v0.3.0' } } }));
+  await tick();
+  assert.equal(el('viewer-version').textContent, 'Development build');
+  assert.equal(el('host-version').textContent, 'Version not shared');
+  assert.ok(el('update-count').hidden);
 });
 
 function ipc() {

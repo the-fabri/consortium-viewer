@@ -156,7 +156,15 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+#update-count {
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--accent);
+  color: white;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Buttons */
@@ -324,6 +332,7 @@ textarea {
   gap: 12px;
 }
 
+#updates-dialog,
 #notices {
   width: min(52rem, 92vw);
   padding: 20px;
@@ -332,8 +341,84 @@ textarea {
   color: var(--ink-primary);
 }
 
+#updates-dialog::backdrop,
 #notices::backdrop {
   background: rgb(20 26 33 / 35%);
+}
+
+#updates-dialog {
+  width: min(31rem, 94vw);
+  font-size: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.version-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.version, .release-info, #updates-dialog p, #check-status {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+.release-info {
+  display: grid;
+  gap: 2px;
+  justify-items: end;
+  margin-left: auto;
+}
+
+.release-info .available, .release-info a {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+#updates-dialog p {
+  margin: 4px 0 0;
+}
+
+.version-row p {
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--bg-canvas);
+  border-radius: var(--radius-sm);
+}
+
+.version-row code {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  user-select: all;
+}
+
+.update-option, .update-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  font-weight: 600;
+}
+
+.update-option input {
+  margin: 0;
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
+
+.update-footer {
+  justify-content: space-between;
+  font-weight: 400;
+}
+
+.update-footer button {
+  flex-shrink: 0;
 }
 
 #notice-picker {
@@ -957,6 +1042,12 @@ textarea {
   border-bottom-color: var(--accent);
 }
 
+@media (min-width: 1081px) {
+  .topbar-actions {
+    flex-shrink: 0;
+  }
+}
+
 @media (max-width: 1080px) {
   .topbar {
     flex-wrap: wrap;
@@ -996,6 +1087,13 @@ textarea {
 
   .connect-panel {
     padding: 22px 18px;
+  }
+}
+
+@media (max-width: 390px) {
+  .release-info {
+    width: 100%;
+    justify-items: start;
   }
 }
 

@@ -5,6 +5,16 @@ function desktopTransport(runtime) {
   const service = 'github.com/the-fabri/consortium-viewer/internal/viewer.Session.';
 
   return {
+    async updates(request) {
+      const { Call } = await runtime();
+      return Call.ByName('github.com/the-fabri/consortium-viewer/internal/updates.Checker.Check', request);
+    },
+
+    async openRelease(url) {
+      const { Browser } = await runtime();
+      await Browser.OpenURL(url);
+    },
+
     async request(action, generation, body, signal) {
       const { Call } = await runtime();
       signal?.throwIfAborted();

@@ -320,7 +320,11 @@ function resetHumanState() {
   showError(els.recipientNotice, '');
 }
 
+const updates = createUpdatePanel(viewerTransport);
+
 function updateTopbar() {
+  updates.setHost(state.connected && state.streamStatus === 'Connected'
+    ? state.snapshot?.server_version ?? '' : null);
   if (!state.connected) {
     els.sessionSummary.classList.add('hidden');
     els.topbarActions.classList.add('hidden');
@@ -448,6 +452,13 @@ async function pumpSSEStream(readableBody, controller, capturedSessionEpoch) {
 
     if (name === 'snapshot') {
       handleSnapshot(payload, capturedSessionEpoch);
+    } else if (name === 'server.version') {
+      // This describes the current connection. Clear a hidden version even
+      // while historical messages are still loading.
+      if (state.snapshot) {
+        state.snapshot.server_version = payload?.server_version;
+        updateTopbar();
+      }
     } else if (state.loadingHistory) {
       state.bufferedEvents.push({ eventName: name, payload });
     } else {
@@ -1970,3 +1981,4 @@ async function init() {
 }
 
 init();
+updates.start();

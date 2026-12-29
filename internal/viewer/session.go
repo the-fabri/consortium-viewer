@@ -1,6 +1,6 @@
 // Package viewer owns one viewer's connection, independently of the window or
-// browser cookie that owns the session. Only Session's public methods are bound
-// to the desktop frontend.
+// browser cookie that owns the session. Update checks have a separate service
+// and never receive these credentials.
 package viewer
 
 import (

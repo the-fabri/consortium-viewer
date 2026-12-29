@@ -9,7 +9,7 @@ import (
 // Forms are handled by JavaScript and must never navigate with credentials.
 const ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
-//go:embed static/index.html static/app.js static/styles.css static/transport.js desktop/transport.js static/icon.png static/notices.json
+//go:embed static/index.html static/app.js static/updates.js static/styles.css static/transport.js desktop/transport.js static/icon.png static/notices.json
 var assets embed.FS
 
 //go:embed static/icon.png

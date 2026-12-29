@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/the-fabri/consortium-viewer/internal/updates"
 	"github.com/the-fabri/consortium-viewer/internal/viewer"
 	"github.com/the-fabri/consortium-viewer/web"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -12,14 +13,14 @@ import (
 
 const name = "Consortium Viewer"
 
-func runDesktop() error {
+func runDesktop(checker *updates.Checker) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	session := viewer.New(ctx)
 	app := application.New(application.Options{
 		Name:     name,
 		Icon:     web.Icon,
-		Services: []application.Service{application.NewService(session)},
+		Services: []application.Service{application.NewService(session), application.NewService(checker)},
 		Assets: application.AssetOptions{
 			Handler:        application.BundledAssetFileServer(web.DesktopFS()),
 			Middleware:     desktopHeaders,

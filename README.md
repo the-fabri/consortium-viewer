@@ -26,6 +26,16 @@ Enter the **host URL** and the single-line **private connection key** from the h
 
 Select **Disconnect** to switch hosts or keys. Quitting the app ends observation and discards the key. Use **Leave** only when you intend to end your membership.
 
+## Versions and updates
+
+Open **Updates** in the desktop window or browser to see the running viewer version and, when shared, the connected `cstm serve` version. A badge counts available updates. Follow the release links to review changes and install updates yourself. For Homebrew, use `brew upgrade --cask the-fabri/tap/consortium-viewer`. The host operator manages cstm separately.
+
+The viewer checks both public GitHub release lists when the interface opens and daily while it stays open. It compares numeric `vX.Y.Z` tags, including Early Access releases, on your device. GitHub receives ordinary HTTPS requests for the two projects. The viewer sends no connection key, host address, consortium data or installed versions. It caches only public release tags and check times and reuses successful checks for 24 hours. A failed check leaves observation available.
+
+- Turn off **Check automatically each day** to save a preference for this user across both modes. **Check now** bypasses the cache.
+- Run `consortium-viewer --no-update-check` to block both automatic and manual checks for one launch, including the first. This also works with `--web`.
+- **Version not shared** covers private settings and older servers. The host version disappears on disconnect or when the operator stops sharing it. The viewer never probes a local cstm installation.
+
 ## Optional browser mode
 
 On Linux, the desktop window needs `bubblewrap` and `xdg-dbus-proxy` for WebKit's sandbox. Some systems, including Ubuntu 24.04 with restricted user namespaces, can block that sandbox. If the app exits with a `bwrap` permission error, keep your security settings in place and use browser mode.
@@ -46,6 +56,8 @@ cstm serve --listen 127.0.0.1:7477
 ```
 
 Add `--participate` to the first command to allow the viewer to join as well. The viewer needs observation access. The default host address on the same machine is `http://127.0.0.1:7477`. For another machine, use an SSH tunnel or trusted HTTPS proxy. See [sharing and revocation](https://github.com/the-fabri/consortium/blob/main/docs/sharing.md#connect-a-viewer).
+
+Server version disclosure is off by default. To let observers in this consortium see the version, run `cstm settings research --share-version on` on the host. See [host defaults and overrides](https://github.com/the-fabri/consortium/blob/main/docs/sharing.md#server-version-visibility).
 
 ## What counts as a receipt?
 

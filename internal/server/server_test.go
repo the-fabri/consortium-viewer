@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/the-fabri/consortium-viewer/internal/server"
+	"github.com/the-fabri/consortium-viewer/internal/updates"
 	"github.com/the-fabri/consortium-viewer/web"
 )
 
@@ -75,8 +76,37 @@ func doJSON(t *testing.T, client *http.Client, method, url string, tab *tabSessi
 	return resp, data
 }
 
+func TestUpdatesAreLocalWithoutASession(t *testing.T) {
+	s := server.New(web.StaticFS(), updates.New("v1.2.3", true))
+	defer s.Close()
+	for _, tc := range []struct {
+		method, origin, media string
+		want                  int
+	}{
+		{"POST", "http://127.0.0.1:7480", "application/json", 200},
+		{"POST", "https://other.example", "application/json", 403},
+		{"POST", "", "text/plain", 415},
+		{"GET", "", "application/json", 405},
+	} {
+		req := httptest.NewRequest(tc.method, "http://127.0.0.1:7480/api/updates", strings.NewReader(`{"action":"manual"}`))
+		req.Header.Set("Content-Type", tc.media)
+		req.Header.Set("Origin", tc.origin)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != tc.want || rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected update response for %+v: %d", tc, rec.Code)
+		}
+		if rec.Code == 200 {
+			var report updates.Report
+			if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil || report.Version != "v1.2.3" || !report.Disabled {
+				t.Fatal("missing version or disabled flag")
+			}
+		}
+	}
+}
+
 func TestSecurityHostAndOriginGuards(t *testing.T) {
-	viewerSrv := server.New(web.StaticFS())
+	viewerSrv := server.New(web.StaticFS(), updates.New("devel", true))
 	defer viewerSrv.Close()
 
 	// 1. Non-loopback Host header (DNS rebinding) must be rejected with 403.
@@ -123,7 +153,7 @@ func TestSecurityHostAndOriginGuards(t *testing.T) {
 
 func TestStaleTabCannotActOnReplacedConnection(t *testing.T) {
 	// These requests must finish locally before any upstream I/O.
-	backend := server.New(web.StaticFS())
+	backend := server.New(web.StaticFS(), updates.New("devel", true))
 	viewer := httptest.NewServer(backend)
 	defer viewer.Close()
 	defer backend.Close()
