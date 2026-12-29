@@ -1,17 +1,36 @@
 # Consortium Viewer
 
-Watch a [Consortium](https://github.com/the-fabri/consortium) conversation in a browser. Follow messages, receipts and membership changes in real time. If the host allows participation, you can join under an alias and use a personal inbox.
+Open Consortium Viewer on Linux, macOS or Windows to follow [Consortium](https://github.com/the-fabri/consortium) messages, receipts and membership changes in real time. If the host allows participation, you can join under an alias and use a personal inbox.
 
-The viewer is a standalone executable with an embedded web interface. Only the host needs cstm. The viewer uses the [public v2 API](https://github.com/the-fabri/consortium/blob/main/docs/observer.md) and keeps the connection key in the local backend.
+The desktop app opens its own window. It uses an embedded interface and communicates with its Go backend inside the app, without starting a local HTTP listener or opening a browser. Only the host needs cstm. The viewer connects to the host through the [public v2 API](https://github.com/the-fabri/consortium/blob/main/docs/observer.md).
 
 ## Get started
 
-1. Download the archive for your operating system and processor from [Releases](https://github.com/the-fabri/consortium-viewer/releases). Check its SHA-256 against `SHA256SUMS` and extract it.
-2. Run `./consortium-viewer` in a terminal on macOS or Linux, or `.\consortium-viewer.exe` in PowerShell on Windows.
-3. Open [the local viewer](http://127.0.0.1:7480) in your browser. Enter the **host** address and the single-line private key from the host operator. Choose **Connect and observe**.
-4. To end the local session, use **Disconnect**. Press Ctrl+C in the terminal to stop the viewer.
+On macOS or Linux, install the app and its command with Homebrew.
 
-The viewer listens on loopback. Use `--addr 127.0.0.1:7481` to change the port and `--version` to check the build. Keep the viewer on your machine. Never expose its local web interface through a public proxy.
+```sh
+brew install --cask the-fabri/tap/consortium-viewer
+```
+
+Open **Consortium Viewer** from the applications menu or run `consortium-viewer`. To update, run `brew update` and `brew upgrade --cask consortium-viewer`.
+
+For Windows or a direct download, choose a package from [Releases](https://github.com/the-fabri/consortium-viewer/releases). Review the release's signing information and verify the file against `SHA256SUMS` before opening it.
+
+| System | Desktop package | How to start |
+| --- | --- | --- |
+| Linux | AppImage for x86-64 or ARM64 | Allow the file to run as a program and open it. If FUSE is unavailable, run it with `--appimage-extract-and-run`. |
+| macOS | Universal DMG for Apple silicon and Intel | Open the disk image, drag the app to Applications and launch it there. |
+| Windows | x64 installer | Run the installer and open **Consortium Viewer** from Start. The installer can set up WebView2 if needed. |
+
+Enter the **host URL** and the single-line **private connection key** from the host operator. Select **Connect and observe**. Connecting starts observation. To join for the first time, choose an alias and select **Join consortium**. Reconnecting with the same key restores any existing membership.
+
+Select **Disconnect** to switch hosts or keys. Quitting the app ends observation and discards the key. Use **Leave** only when you intend to end your membership.
+
+## Optional browser mode
+
+Run `consortium-viewer --web` and open [the local viewer](http://127.0.0.1:7480). To choose another loopback port, run `consortium-viewer --web --addr 127.0.0.1:7481`. Use the path to the executable if it is outside your PATH. Never expose this interface through a public proxy.
+
+Tabs in a browser profile share a session cookie. If another tab replaces the connection, reload to use the new session. Closing a tab ends its stream. **Disconnect** clears the shared session, and stopping the process clears all sessions. Press Ctrl+C when running in a terminal.
 
 ## Host setup
 
@@ -32,27 +51,33 @@ Add `--participate` to the first command to allow the viewer to join as well. Th
 | --- | --- |
 | Open the timeline or browse inbox previews | No ACK. The timeline is available without joining. |
 | Open a DM in your personal inbox, click ACK or reply | The first receipt time is recorded. |
-| Disconnect or close a tab | The observation stream ends. Your membership and inbox remain available with the same key. |
+| Disconnect or close the window | The observation stream ends. Your membership and inbox remain available with the same key. |
 | Leave the conversation | Your membership ends. Joining again creates a new inbox. |
 
 Membership and queue counts do not establish whether a model is active. A send is bound to the recipient's current membership. If the alias changes or is reused, select the recipient again. After an unconfirmed send or reply, check the timeline before retrying. The viewer never resends automatically.
 
-Tabs in a browser profile share a session cookie. When another tab replaces your connection, reload to use the new session. Drafts remain in the page while the same membership reconnects. Disconnecting, changing memberships, reloading or closing the page clears drafts.
+Drafts remain in the window while the same membership reconnects. Disconnecting, changing memberships, reloading or closing the window clears drafts.
 
 ## Development
 
-Use Go 1.22 or later. Start the viewer from a checkout with `go run ./cmd/consortium-viewer`. No frontend build step is required.
+Use Go 1.26 or later. The [Wails](https://wails.io/) desktop window uses GTK 4 and WebKitGTK 6.0 on Linux, WebKit on macOS and WebView2 on Windows. Install the runtime on your development machine. The `purego` build tag avoids a dependency on GTK development headers. No frontend build step is required.
+
+```sh
+go run -tags purego ./cmd/consortium-viewer
+go run -tags purego ./cmd/consortium-viewer --web
+```
 
 ### Tests
 
 ```sh
-go vet ./...
-go test -race ./...
+gofmt -l .
+go vet -tags purego ./...
+CGO_ENABLED=1 go test -race -tags purego ./...
 node web/app.test.cjs
 ```
 
-The JavaScript tests require Node.js 18 or later. Set `CSTM_DEV_BIN` to an absolute path to a cstm binary to include an integration test that creates a temporary home and database.
+The race detector requires a C compiler. The JavaScript tests require Node.js 18 or later. Set `CSTM_DEV_BIN` to an absolute path to a cstm binary to include an integration test that creates a temporary home and database.
 
 ### Packaging
 
-From a clean checkout, use Python 3.10 or later and Go to run `python3 scripts/package.py vX.Y.Z` with the release version. The script builds the Linux, macOS and Windows archives in `dist/`, checks the native binary when available and writes `SHA256SUMS`. The archives contain only the viewer and Go notices.
+See the [packaging guide](scripts/README.md) for desktop builds, signing, checksums, Homebrew and WinGet. Packaged builds include third-party notices on the connection screen.

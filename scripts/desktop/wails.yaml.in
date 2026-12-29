@@ -1,0 +1,44 @@
+version: 3
+project:
+  name: consortium-viewer
+  product_name: Consortium Viewer
+  binary_name: consortium-viewer
+  identifier: sh.fabri.ConsortiumViewer
+  package: cmd/consortium-viewer
+  version: $version
+  company: Fabri
+  description: Observe a consortium and optionally join its conversations.
+  icon: web/static/icon.png
+frontend:
+  disabled: true
+build:
+  output: bin
+  ldflags: ["-X", "main.version=v$version"]
+  trim_path: true
+  vcs_info: false
+  strip: true
+packages:
+  appimage:
+    runtime_root: linux-runtime
+    desktop_entry: scripts/desktop/consortium-viewer.desktop
+  nsis:
+    install_scope: user
+    shortcuts: start_menu
+    webview2: install
+profiles:
+  macos:
+    targets:
+      darwin/universal:
+        formats: [dmg]
+  windows:
+    targets:
+      windows/amd64:
+        formats: [nsis]
+  linux-arm64:
+    targets:
+      linux/arm64:
+        formats: [appimage]
+  linux-amd64:
+    targets:
+      linux/amd64:
+        formats: [appimage]

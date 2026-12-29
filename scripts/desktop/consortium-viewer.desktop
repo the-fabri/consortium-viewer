@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Consortium Viewer
+Comment=Observe a consortium and optionally join its conversations
+Exec=env APPIMAGE_EXTRACT_AND_RUN=1 consortium-viewer
+Icon=consortium-viewer
+Categories=Development;
+Terminal=false
+StartupWMClass=consortium-viewer

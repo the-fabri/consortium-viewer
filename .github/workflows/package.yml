@@ -1,0 +1,143 @@
+name: Package Viewer
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version including v (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Check the source and install the pinned packager
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -f "docs/releases/$VERSION.md"
+          go mod download
+          go mod verify
+          test -z "$(gofmt -l .)"
+          go vet -tags purego ./...
+          CGO_ENABLED=1 go test -race -tags purego ./...
+          node web/app.test.cjs
+          version=$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)
+          CGO_ENABLED=0 go install -tags purego "github.com/wailsapp/wails/v3/cmd/wails3@$version"
+      - name: Install packaging tools and desktop runtime on the runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils libgtk-4-1 libgtk-4-common libwebkitgtk-6.0-4 \
+            libglib2.0-bin glib-networking gsettings-desktop-schemas \
+            nsis xvfb xauth xdotool dbus-x11
+      - name: Build and open the Linux package
+        env:
+          ARCH: ${{ matrix.arch }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          python3 scripts/package.py "$VERSION" "linux-$ARCH"
+          app=$(realpath dist/*.AppImage)
+          test "$("$app" --version)" = "consortium-viewer $VERSION"
+          xvfb-run -a dbus-run-session -- bash -eu -c '
+            "$1" &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            timeout 45 xdotool search --sync --onlyvisible --name "^Consortium Viewer$"
+            sleep 3
+            kill -0 "$pid"
+          ' bash "$app"
+      - name: Build the universal disk image and per-user installer
+        if: matrix.arch == 'amd64'
+        run: |
+          python3 scripts/package.py "$VERSION" macos
+          python3 scripts/package.py "$VERSION" windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.arch }}
+          path: dist/consortium-viewer-*
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages-amd64
+      - name: Mount the DMG and start the app
+        run: |
+          mount="$RUNNER_TEMP/Viewer"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" ./*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/consortium-viewer.app/Contents/MacOS/consortium-viewer"
+          lipo -verify_arch arm64 x86_64 "$app"
+          test "$("$app" --version)" = "consortium-viewer $VERSION"
+          "$app" &
+          pid=$!
+          sleep 6
+          kill -0 "$pid"
+          kill "$pid"
+          wait "$pid" || true
+
+  windows:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages-amd64
+      - name: Install, launch from Start and uninstall
+        shell: pwsh
+        run: |
+          $installer = Get-Item .\*.exe
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "NSIS exited $($install.ExitCode)" }
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Consortium Viewer.lnk'
+          if (!(Test-Path -LiteralPath $link)) { throw 'Missing Start menu entry' }
+          $app = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+          $process = Start-Process -FilePath $app -PassThru
+          for ($i = 0; $i -lt 45; $i++) {
+            Start-Sleep -Seconds 1
+            $process.Refresh()
+            if ($process.HasExited) { throw 'Viewer exited during startup' }
+            if ($process.MainWindowTitle -eq 'Consortium Viewer') { break }
+          }
+          if ($process.MainWindowTitle -ne 'Consortium Viewer') { throw 'Missing Viewer window' }
+          $null = $process.CloseMainWindow()
+          if (!$process.WaitForExit(15000)) { throw 'Window did not close' }
+          $uninstaller = Join-Path (Split-Path $app) 'uninstall.exe'
+          $removed = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($removed.ExitCode -ne 0 -or (Test-Path $app) -or (Test-Path $link)) { throw 'Uninstall failed' }
