@@ -138,7 +138,7 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" ./*.dmg
           trap 'hdiutil detach "$mount"' EXIT
           app="$mount/consortium-viewer.app/Contents/MacOS/consortium-viewer"
-          lipo -verify_arch arm64 x86_64 "$app"
+          lipo "$app" -verify_arch arm64 x86_64
           test "$("$app" --version)" = "consortium-viewer $VERSION"
           "$app" &
           pid=$!
